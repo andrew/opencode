@@ -4,6 +4,8 @@ import { pathToFileURL } from "url"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { PluginUpdate } from "@opencode/core/plugin/update"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { tmpdir } from "./fixture/tmpdir"
@@ -92,7 +94,7 @@ function registryTarballs() {
   return cachedRegistryTarballs
 }
 
-async function createRegistryFixture(directory: string) {
+async function createRegistryFixture(directory: string, requests?: string[]) {
   const tarballs = await registryTarballs()
   const state = { latest: "1.0.0", audits: 0 }
   const server = Bun.serve({
@@ -100,6 +102,7 @@ async function createRegistryFixture(directory: string) {
     port: 0,
     fetch(request) {
       const url = new URL(request.url)
+      requests?.push(url.pathname)
       if (url.pathname.startsWith("/-/npm/v1/security/")) {
         state.audits++
         return Response.json({})
@@ -562,5 +565,34 @@ describe.concurrent("Npm.check and Npm.update", () => {
     }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
 
     expect(outdated).toBeFalse()
+  })
+
+  test("automatic updates queued for the same release install it once", async () => {
+    await using tmp = await tmpdir()
+    const requests: string[] = []
+    await using registry = await createRegistryFixture(tmp.path, requests)
+    const cache = path.join(tmp.path, "cache")
+    const spec = "@fixture/registry-plugin@latest"
+    await registry.configure(cache, spec)
+    const layer = AppNodeBuilder.build(LayerNode.group([Npm.node, PluginUpdate.node]), [
+      Global.node.replace(Global.layerWith({ cache, state: path.join(cache, "state") })),
+    ])
+
+    await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      const updates = yield* PluginUpdate.Service
+      yield* npm.add(spec)
+      registry.state.latest = "1.1.0"
+      expect(yield* updates.check(spec)).toBeTrue()
+      yield* Effect.all([updates.update(spec, { ifOutdated: true }), updates.update(spec, { ifOutdated: true })], {
+        concurrency: "unbounded",
+      })
+      expect((yield* npm.resolve(spec)).version).toBe("1.1.0")
+      expect(requests.filter((pathname) => pathname === "/1.1.0.tgz")).toHaveLength(1)
+
+      registry.state.latest = "2.0.0"
+      yield* updates.update(spec)
+      expect((yield* npm.resolve(spec)).version).toBe("2.0.0")
+    }).pipe(Effect.scoped, Effect.provide(layer), Effect.runPromise)
   })
 })

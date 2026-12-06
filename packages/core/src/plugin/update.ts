@@ -17,7 +17,10 @@ interface Change {
 
 export interface Interface {
   readonly check: (target: string, options?: { readonly refresh?: boolean }) => Effect.Effect<boolean>
-  readonly update: (target: string) => Effect.Effect<void, Npm.InstallFailedError | EffectFlock.LockError>
+  readonly update: (
+    target: string,
+    options?: { readonly ifOutdated?: boolean },
+  ) => Effect.Effect<void, Npm.InstallFailedError | EffectFlock.LockError>
   readonly changes: () => Stream.Stream<Change>
   /** Emits the number of each new check interval. Checks after it ask the registry or Git remote again. */
   readonly intervals: () => Stream.Stream<number>
@@ -63,10 +66,11 @@ const layer = Layer.effect(
           }),
         ),
       // Serialize per target so a concurrent update cannot clear the in-progress flag of another still running.
-      update: (target) =>
+      update: (target, options) =>
         locks.withLock(target)(
           Effect.gen(function* () {
             const outdated = status.get(target)?.outdated ?? false
+            if (options?.ifOutdated && !outdated) return
             yield* PubSub.publish(changes, { target, outdated, updating: true })
             yield* npm.update(target).pipe(
               Effect.tap(() => Effect.sync(() => status.delete(target))),

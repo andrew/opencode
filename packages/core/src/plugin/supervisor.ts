@@ -214,7 +214,7 @@ export const layer = Layer.effectDiscard(
                 // Recorded first: the update itself triggers reloads, which check again while it runs.
                 Effect.sync(() => attempted.set(target, cycle)).pipe(
                   Effect.andThen(npm.follows(target)),
-                  Effect.flatMap((follows) => (follows ? updates.update(target) : Effect.void)),
+                  Effect.flatMap((follows) => (follows ? updates.update(target, { ifOutdated: true }) : Effect.void)),
                   Effect.catchCause((cause) => Effect.logWarning("failed to update plugin", { target, cause })),
                 ),
               { concurrency: "unbounded", discard: true },
